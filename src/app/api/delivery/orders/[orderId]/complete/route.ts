@@ -1,6 +1,7 @@
+
 import { NextRequest, NextResponse } from 'next/server';
 import { getKindeServerSession } from '@kinde-oss/kinde-auth-nextjs/server';
-import { supabase } from '@/lib/supabase';
+import sql from '@/lib/db';
 
 export async function POST(
     request: NextRequest,
@@ -14,12 +15,9 @@ export async function POST(
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
-        // Get delivery agent ID from auth_id
-        const { data: agent } = await supabase
-            .from('delivery_agents')
-            .select('id')
-            .eq('auth_id', user.id)
-            .single();
+        const [agent] = await sql`
+            SELECT id FROM delivery_agents WHERE auth_id = ${user.id}
+        `;
 
         if (!agent) {
             return NextResponse.json({ error: 'Agent profile not found' }, { status: 403 });
@@ -28,38 +26,26 @@ export async function POST(
         const { orderId } = await params;
 
         // Verify the order is assigned to this agent
-        const { data: order, error: fetchError } = await supabase
-            .from('orders')
-            .select('id, assigned_to_delivery_boy_id')
-            .eq('id', orderId)
-            .single();
+        const [order] = await sql`
+            SELECT id, assigned_to_delivery_boy_id FROM orders WHERE id = ${orderId}
+        `;
 
-        if (fetchError || !order) {
-            return NextResponse.json(
-                { error: 'Order not found' },
-                { status: 404 }
-            );
+        if (!order) {
+            return NextResponse.json({ error: 'Order not found' }, { status: 404 });
         }
 
         if (order.assigned_to_delivery_boy_id !== agent.id) {
-            return NextResponse.json(
-                { error: 'Order not assigned to you' },
-                { status: 403 }
-            );
+            return NextResponse.json({ error: 'Order not assigned to you' }, { status: 403 });
         }
 
         // Update order status to DELIVERED
-        const { error: updateError } = await supabase
-            .from('orders')
-            .update({
-                status: 'DELIVERED',
-                updated_at: new Date().toISOString()
-            })
-            .eq('id', orderId);
-
-        if (updateError) {
-            throw updateError;
-        }
+        await sql`
+            UPDATE orders
+            SET 
+                status = 'DELIVERED',
+                updated_at = ${new Date().toISOString()}
+            WHERE id = ${orderId}
+        `;
 
         return NextResponse.json({
             success: true,

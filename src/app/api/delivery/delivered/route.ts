@@ -1,6 +1,7 @@
+
 import { NextRequest, NextResponse } from 'next/server';
 import { getKindeServerSession } from '@kinde-oss/kinde-auth-nextjs/server';
-import { supabase } from '@/lib/supabase';
+import sql from '@/lib/db';
 
 export async function GET(request: NextRequest) {
     try {
@@ -11,42 +12,31 @@ export async function GET(request: NextRequest) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
-        // Get delivery agent ID from auth_id
-        const { data: agent } = await supabase
-            .from('delivery_agents')
-            .select('id')
-            .eq('auth_id', user.id)
-            .single();
+        const [agent] = await sql`
+            SELECT id FROM delivery_agents WHERE auth_id = ${user.id}
+        `;
 
         if (!agent) {
             return NextResponse.json({ error: 'Agent profile not found' }, { status: 403 });
         }
 
-        // Get all delivered orders for this agent
-        const { data: orders, error: ordersError } = await supabase
-            .from('orders')
-            .select(`
-                id,
-                total_amount,
-                shipping_address,
-                status,
-                created_at,
-                updated_at,
-                assigned_at,
-                order_items (
-                    quantity,
-                    price_at_purchase
-                )
-            `)
-            .eq('assigned_to_delivery_boy_id', agent.id)
-            .eq('status', 'DELIVERED')
-            .order('updated_at', { ascending: false });
+        const orders = await sql`
+            SELECT 
+                o.id,
+                o.total_amount,
+                o.shipping_address,
+                o.status,
+                o.created_at,
+                o.updated_at,
+                o.assigned_at,
+                (SELECT COUNT(*) FROM order_items WHERE order_id = o.id) as total_items
+            FROM orders o
+            WHERE o.assigned_to_delivery_boy_id = ${agent.id}
+            AND o.status = 'DELIVERED'
+            ORDER BY o.updated_at DESC
+        `;
 
-        if (ordersError) throw ordersError;
-
-        // Process orders
-        const ordersWithItems = (orders || []).map((order) => {
-            // Safe address parsing
+        const processedOrders = orders.map((order: any) => {
             let addressStr = 'No address provided';
             if (order.shipping_address) {
                 if (typeof order.shipping_address === 'string') {
@@ -58,30 +48,19 @@ export async function GET(request: NextRequest) {
                 }
             }
 
-            // Calculate total price and items
-            // We use total_amount from orders table if available, else fallback to calculation?
-            // Actually, let's use total_amount as primary source as per other endpoints.
-
-            const items = order.order_items || [];
-            const totalItems = items.length; // Keeping existing logic of counting distinct items, or should I sum quantities? 
-            // Other endpoints sum quantities. I'll sum quantities to be consistent with the "Order" concept, 
-            // but if the frontend expects distinct item count, it might break.
-            // Let's stick to what was there: items?.length. 
-            // Wait, previous code was: total_items: items?.length || 0
-
             return {
                 id: order.id,
                 total_price: order.total_amount,
                 delivery_address: addressStr,
                 status: order.status,
                 created_at: order.created_at,
-                total_items: totalItems,
+                total_items: parseInt(order.total_items) || 0,
                 assigned_at: order.assigned_at,
                 delivered_at: order.updated_at
             };
         });
 
-        return NextResponse.json({ orders: ordersWithItems });
+        return NextResponse.json({ orders: processedOrders });
     } catch (error: any) {
         console.error('Fetch delivered orders error:', error);
         return NextResponse.json(

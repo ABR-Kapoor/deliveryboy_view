@@ -1,6 +1,7 @@
+
 import { NextRequest, NextResponse } from 'next/server';
 import { getKindeServerSession } from '@kinde-oss/kinde-auth-nextjs/server';
-import { supabaseAdmin } from '@/lib/supabase';
+import sql from '@/lib/db';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,11 +15,11 @@ export async function POST(request: NextRequest) {
         }
 
         // Check if user already exists by auth_id
-        const { data: existingUserByAuthId } = await supabaseAdmin
-            .from('delivery_agents')
-            .select('id, email, name, is_active')
-            .eq('auth_id', kindeUser.id)
-            .maybeSingle();
+        const [existingUserByAuthId] = await sql`
+            SELECT id, email, name, is_active
+            FROM delivery_agents
+            WHERE auth_id = ${kindeUser.id}
+        `;
 
         if (existingUserByAuthId) {
             return NextResponse.json({
@@ -29,11 +30,11 @@ export async function POST(request: NextRequest) {
         }
 
         // Check if user exists by email (pre-created account)
-        const { data: existingUserByEmail } = await supabaseAdmin
-            .from('delivery_agents')
-            .select('id, email, name, is_active, auth_id')
-            .eq('email', kindeUser.email)
-            .maybeSingle();
+        const [existingUserByEmail] = await sql`
+            SELECT id, email, name, is_active, auth_id
+            FROM delivery_agents
+            WHERE email = ${kindeUser.email}
+        `;
 
         if (existingUserByEmail) {
             if (existingUserByEmail.auth_id) {
@@ -43,16 +44,12 @@ export async function POST(request: NextRequest) {
             }
 
             // Link auth_id to existing user
-            const { data: linkedUser, error: linkError } = await supabaseAdmin
-                .from('delivery_agents')
-                .update({ auth_id: kindeUser.id })
-                .eq('id', existingUserByEmail.id)
-                .select()
-                .single();
-
-            if (linkError) {
-                return NextResponse.json({ error: linkError.message }, { status: 500 });
-            }
+            const [linkedUser] = await sql`
+                UPDATE delivery_agents
+                SET auth_id = ${kindeUser.id}
+                WHERE id = ${existingUserByEmail.id}
+                RETURNING *
+            `;
 
             return NextResponse.json({
                 success: true,
@@ -62,20 +59,21 @@ export async function POST(request: NextRequest) {
         }
 
         // Create new delivery agent
-        const { data: newUser, error: createError } = await supabaseAdmin
-            .from('delivery_agents')
-            .insert({
-                auth_id: kindeUser.id,
-                email: kindeUser.email || '',
-                name: `${kindeUser.given_name || ''} ${kindeUser.family_name || ''}`.trim() || kindeUser.email || 'User',
-                is_active: true
-            })
-            .select()
-            .single();
-
-        if (createError) {
-            return NextResponse.json({ error: createError.message }, { status: 500 });
-        }
+        const [newUser] = await sql`
+            INSERT INTO delivery_agents (
+                auth_id,
+                email,
+                name,
+                is_active
+            )
+            VALUES (
+                ${kindeUser.id},
+                ${kindeUser.email || ''},
+                ${`${kindeUser.given_name || ''} ${kindeUser.family_name || ''}`.trim() || kindeUser.email || 'User'},
+                true
+            )
+            RETURNING *
+        `;
 
         return NextResponse.json({
             success: true,

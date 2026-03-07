@@ -1,11 +1,11 @@
 
 import { NextResponse } from 'next/server';
-import { supabase } from '@/lib/supabase';
+import sql from '@/lib/db';
 import { getKindeServerSession } from '@kinde-oss/kinde-auth-nextjs/server';
 
 export async function GET(
     request: Request,
-    { params }: { params: Promise<{ orderId: string }> } // Updated to Promise for Next.js 15+ or latest App Router types, generally safe
+    { params }: { params: Promise<{ orderId: string }> }
 ) {
     const { orderId } = await params;
     try {
@@ -16,52 +16,43 @@ export async function GET(
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
-        const { data: agent } = await supabase
-            .from('delivery_agents')
-            .select('id')
-            .eq('auth_id', user.id)
-            .single();
+        const [agent] = await sql`
+            SELECT id FROM delivery_agents WHERE auth_id = ${user.id}
+        `;
 
         if (!agent) {
             return NextResponse.json({ error: 'Agent profile not found' }, { status: 403 });
         }
 
-        // agentId is available if needed, but RLS might handle it? 
-        // Actually this route just gets order details, so we just check access.
-        // But some logic might rely on agentId later? No, this just fetches order.
-        // Wait, does it check if order is assigned to agent? 
-        // The original code `await requireDeliverySession()` just returned agentId but it wasn't used for filtering 
-        // in the query: .eq('id', orderId).single()
-        // So any logged in agent can view any order?
-        // The implementation summary says "Order Details Page... Detailed view of individual orders".
-        // It seems open to any agent.
-
-
         if (!orderId) {
             return NextResponse.json({ error: 'Order ID required' }, { status: 400 });
         }
 
-        const { data: order, error } = await supabase
-            .from('orders')
-            .select(`
-        id,
-        total_amount,
-        shipping_address,
-        status,
-        created_at,
-        order_items (
-          id,
-          medicine_id,
-          quantity,
-          price:price_at_purchase
-        )
-      `)
-            .eq('id', orderId)
-            .single();
+        const [order] = await sql`
+            SELECT 
+                id,
+                total_amount,
+                shipping_address,
+                status,
+                created_at
+            FROM orders
+            WHERE id = ${orderId}
+        `;
 
-        if (error || !order) {
+        if (!order) {
             return NextResponse.json({ error: 'Order not found' }, { status: 404 });
         }
+
+        // Fetch order items separately
+        const items = await sql`
+            SELECT 
+                id,
+                medicine_id,
+                quantity,
+                price_at_purchase as price
+            FROM order_items
+            WHERE order_id = ${orderId}
+        `;
 
         // Address mapping
         let addressStr = 'No address provided';
@@ -77,11 +68,12 @@ export async function GET(
         }
 
         // Calculate total quantity
-        const total_items = order.order_items?.reduce((sum: number, item: any) => sum + item.quantity, 0) || 0;
+        const total_items = items.reduce((sum: number, item: any) => sum + item.quantity, 0);
 
         return NextResponse.json({
             order: {
                 ...order,
+                order_items: items,
                 total_price: order.total_amount,
                 delivery_address: addressStr,
                 total_items
@@ -89,9 +81,6 @@ export async function GET(
         });
 
     } catch (error: any) {
-        if (error.message === 'Unauthorized') {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
         console.error('Fetch order detail error:', error);
         return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
     }

@@ -1,6 +1,7 @@
+
 import { redirect } from 'next/navigation';
 import { getKindeServerSession } from '@kinde-oss/kinde-auth-nextjs/server';
-import { supabase } from '@/lib/supabase';
+import sql from '@/lib/db';
 import AuthSync from '@/components/AuthSync';
 import Sidebar from './components/Sidebar';
 
@@ -19,12 +20,12 @@ export default async function DeliveryLayout({
 
     const user = await getUser();
 
-    // Verify user exists in database
-    const { data: dbUser } = await supabase
-        .from('delivery_agents')
-        .select('id, is_active')
-        .eq('auth_id', user?.id)
-        .maybeSingle();
+    // Verify user exists in database using postgres.js
+    const [dbUser] = await sql`
+        SELECT id, is_active
+        FROM delivery_agents
+        WHERE auth_id = ${user?.id}
+    `;
 
     // Check if user exists
     if (!dbUser) {
