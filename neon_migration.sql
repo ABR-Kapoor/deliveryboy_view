@@ -659,6 +659,7 @@ CREATE TABLE IF NOT EXISTS public.patients (
     country VARCHAR(100) DEFAULT 'India',
     postal_code VARCHAR(20),
     emergency_contact_name VARCHAR(255),
+    emergency_contact_relationship VARCHAR(100),
     emergency_contact_phone VARCHAR(20),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
