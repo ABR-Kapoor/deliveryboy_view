@@ -2,7 +2,7 @@
 -- AURASUTRA - COMPLETE NEON DATABASE MIGRATION
 -- ==============================================================================
 -- Platform  : AuraSutra Ayurvedic Healthcare Platform
--- Database  : PostgreSQL (Neon Serverless)
+-- Database  : PostgreSQL (Cloud-Portable)
 -- Version   : 1.0.0
 -- Updated   : 2026-03-07
 --
@@ -22,7 +22,7 @@
 --   5. Indexes
 --   6. Triggers
 --   7. Views & Materialized Views
---   8. Storage Bucket Setup (Nhost)
+--   8. Cloud Storage Bootstrap (Insfoge + Compatible Providers)
 -- ==============================================================================
 
 
@@ -451,9 +451,14 @@ BEGIN
         medicine_name := medicine_record->>'name';
 
         -- Extract times array from medicine (e.g., ["09:00", "14:00", "21:00"])
-        dosage_times := ARRAY(
-          SELECT jsonb_array_elements_text(medicine_record->'times')
-        );
+        -- Extract times array safely
+        IF medicine_record ? 'times' AND jsonb_typeof(medicine_record->'times') = 'array' THEN
+            dosage_times := ARRAY(
+                SELECT jsonb_array_elements_text(medicine_record->'times')
+            );
+        ELSE
+            dosage_times := NULL;
+        END IF;
 
         -- Parse duration
         duration_text := LOWER(TRIM(medicine_record->>'duration'));
@@ -1565,28 +1570,134 @@ COMMENT ON FUNCTION track_order_status_change() IS 'Logs order status transition
 
 
 -- ==============================================================================
--- SECTION 9: NHOST STORAGE BUCKET SETUP
+-- SECTION 9: CLOUD STORAGE BOOTSTRAP (INSFOGE + ANY POSTGRESQL CLOUD)
 -- ==============================================================================
--- This configures Nhost storage buckets for profile images and file uploads.
--- Only run this if using Nhost as the backend provider.
--- If using a different storage provider, skip this section.
+-- This section is designed to work across PostgreSQL cloud providers.
+--
+-- What this gives you instantly after pasting this migration:
+--   1. Provider-agnostic app storage bootstrap table (always created)
+--   2. Default Insfoge bucket policy rows (avatars, logos, default)
+--   3. Optional provider-native bucket bootstrap when storage.buckets exists
+--
+-- If your provider has no native storage schema, the app still works using
+-- public.app_storage_buckets as the source of truth for storage policy.
 
--- INSERT INTO storage.buckets (id, presigned_urls_enabled, max_upload_file_size, min_upload_file_size, cache_control)
--- VALUES
---   ('avatars', true, 5242880, 1, 'max-age=3600'),
---   ('logos', true, 5242880, 1, 'max-age=3600'),
---   ('default', true, 50000000, 1, 'max-age=3600')
--- ON CONFLICT (id) DO UPDATE SET
---   presigned_urls_enabled = EXCLUDED.presigned_urls_enabled,
---   max_upload_file_size = EXCLUDED.max_upload_file_size;
+-- 9.1 Provider-agnostic storage policy table
+CREATE TABLE IF NOT EXISTS public.app_storage_buckets (
+    bucket_key TEXT PRIMARY KEY,
+    provider_name VARCHAR(50) NOT NULL DEFAULT 'insfoge',
+    is_public BOOLEAN NOT NULL DEFAULT TRUE,
+    max_upload_file_size BIGINT NOT NULL DEFAULT 5242880,
+    min_upload_file_size BIGINT NOT NULL DEFAULT 1,
+    cache_control VARCHAR(100) NOT NULL DEFAULT 'max-age=3600',
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+DROP TRIGGER IF EXISTS update_app_storage_buckets_updated_at ON app_storage_buckets;
+CREATE TRIGGER update_app_storage_buckets_updated_at
+    BEFORE UPDATE ON app_storage_buckets
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+INSERT INTO public.app_storage_buckets (
+    bucket_key,
+    provider_name,
+    is_public,
+    max_upload_file_size,
+    min_upload_file_size,
+    cache_control,
+    notes
+)
+VALUES
+    ('avatars', 'insfoge', TRUE, 5242880, 1, 'max-age=3600', 'Profile image uploads'),
+    ('logos', 'insfoge', TRUE, 5242880, 1, 'max-age=3600', 'Clinic, doctor, and brand logos'),
+    ('default', 'insfoge', TRUE, 50000000, 1, 'max-age=3600', 'General file uploads')
+ON CONFLICT (bucket_key) DO UPDATE SET
+    provider_name = EXCLUDED.provider_name,
+    is_public = EXCLUDED.is_public,
+    max_upload_file_size = EXCLUDED.max_upload_file_size,
+    min_upload_file_size = EXCLUDED.min_upload_file_size,
+    cache_control = EXCLUDED.cache_control,
+    notes = EXCLUDED.notes,
+    updated_at = CURRENT_TIMESTAMP;
+
+-- 9.2 Optional native bucket bootstrap for providers exposing storage.buckets
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.tables
+        WHERE table_schema = 'storage' AND table_name = 'buckets'
+    )
+    AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'storage'
+          AND table_name = 'buckets'
+          AND column_name = 'id'
+    )
+    AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'storage'
+          AND table_name = 'buckets'
+          AND column_name = 'presigned_urls_enabled'
+    )
+    AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'storage'
+          AND table_name = 'buckets'
+          AND column_name = 'max_upload_file_size'
+    )
+    AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'storage'
+          AND table_name = 'buckets'
+          AND column_name = 'min_upload_file_size'
+    )
+    AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'storage'
+          AND table_name = 'buckets'
+          AND column_name = 'cache_control'
+    ) THEN
+        EXECUTE $insfoge$
+            INSERT INTO storage.buckets (
+                id,
+                presigned_urls_enabled,
+                max_upload_file_size,
+                min_upload_file_size,
+                cache_control
+            )
+            VALUES
+                ('avatars', TRUE, 5242880, 1, 'max-age=3600'),
+                ('logos', TRUE, 5242880, 1, 'max-age=3600'),
+                ('default', TRUE, 50000000, 1, 'max-age=3600')
+            ON CONFLICT (id) DO UPDATE SET
+                presigned_urls_enabled = EXCLUDED.presigned_urls_enabled,
+                max_upload_file_size = EXCLUDED.max_upload_file_size,
+                min_upload_file_size = EXCLUDED.min_upload_file_size,
+                cache_control = EXCLUDED.cache_control
+        $insfoge$;
+
+        RAISE NOTICE 'Native storage.buckets found. Bucket records were upserted.';
+    ELSE
+        RAISE NOTICE 'storage.buckets not found or incompatible; using public.app_storage_buckets as bootstrap source.';
+    END IF;
+END;
+$$;
 
 
 -- ==============================================================================
 -- MIGRATION COMPLETE
 -- ==============================================================================
--- Tables:               23
+-- Tables:               24
 -- Functions:            21
--- Triggers:             33
+-- Triggers:             34
 -- Views:                 1
 -- Materialized Views:    1
 -- Indexes:              65+
